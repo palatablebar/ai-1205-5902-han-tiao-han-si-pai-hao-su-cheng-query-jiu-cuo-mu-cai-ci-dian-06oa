@@ -1,0 +1,43 @@
+{
+  "baseline_policy": {
+    "version_tag": "dict-v2026.12.01-base",
+    "canary_percent": 0,
+    "temperature_c_floors": {
+      "20": 27.0,
+      "0": 34.0,
+      "-20": 34.0,
+      "-40": 47.0,
+      "-50": 54.0
+    },
+    "grade_temp_overrides": {
+      "Q355B": {"default_temp_c": 0, "min_kv2_joules": 34.0, "max_hydrogen_ml": 25.0, "require_low_hydrogen": false},
+      "Q355D": {"default_temp_c": -20, "min_kv2_joules": 34.0, "max_hydrogen_ml": 5.0, "require_low_hydrogen": true},
+      "Q355NE": {"default_temp_c": -40, "min_kv2_joules": 47.0, "max_hydrogen_ml": 4.5, "require_low_hydrogen": true},
+      "Q460D": {"default_temp_c": -20, "min_kv2_joules": 47.0, "max_hydrogen_ml": 4.5, "require_low_hydrogen": true},
+      "Q460E": {"default_temp_c": -40, "min_kv2_joules": 54.0, "max_hydrogen_ml": 4.0, "require_low_hydrogen": true},
+      "S355J2": {"default_temp_c": -20, "min_kv2_joules": 34.0, "max_hydrogen_ml": 5.0, "require_low_hydrogen": true},
+      "S355K2": {"default_temp_c": -40, "min_kv2_joules": 47.0, "max_hydrogen_ml": 4.5, "require_low_hydrogen": true}
+    },
+    "strict_hydrogen_margin_ml": 0.0,
+    "strict_kv2_margin_joules": 0.0
+  },
+  "canary_presets": {
+    "dict-v2026.12.05-arctic": {
+      "version_tag": "dict-v2026.12.05-arctic",
+      "canary_percent": 25,
+      "temperature_c_floors": {
+        "20": 27.0,
+        "0": 34.0,
+        "-20": 40.0,
+        "-40": 54.0,
+        "-50": 60.0
+      },
+      "strict_hydrogen_margin_ml": 0.5,
+      "strict_kv2_margin_joules": 4.0,
+      "extra_aliases": [
+        ["极地7018", "E7018-1"],
+        ["耐寒507", "J507RH"]
+      ]
+    }
+  }
+}

@@ -1,0 +1,34 @@
+[
+  {
+    "query_id": "Q-NORM-001",
+    "raw_query": "Q345B桥梁板用507焊条还是7018低氢",
+    "base_metal": "Q345B",
+    "service_temp_c": -20,
+    "expected_canonical_metal": "Q355B",
+    "expected_top_code": "E7018"
+  },
+  {
+    "query_id": "Q-NORM-002",
+    "raw_query": "S355J2+N低温-40度接头选耐寒507或E7018-1",
+    "base_metal": "S355J2+N",
+    "service_temp_c": -40,
+    "expected_canonical_metal": "S355J2",
+    "expected_top_code": "J507RH"
+  },
+  {
+    "query_id": "Q-NORM-003",
+    "raw_query": "Q460ND高强钢柱角焊缝 二保实芯丝 ER70S-6",
+    "base_metal": "Q460ND",
+    "service_temp_c": -20,
+    "expected_canonical_metal": "Q460D",
+    "expected_top_code": "ER50-6"
+  },
+  {
+    "query_id": "Q-NORM-004",
+    "raw_query": "Q460E风电塔筒 -40℃ 460高强低氢条",
+    "base_metal": "Q460E",
+    "service_temp_c": -40,
+    "expected_canonical_metal": "Q460E",
+    "expected_top_code": "E8018-G"
+  }
+]

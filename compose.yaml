@@ -1,0 +1,29 @@
+services:
+  welding-rod-query:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      PYTHONPATH: /app/src
+      WELD_DB_PATH: /app/var/welding_query.db
+      WELD_HOST: 0.0.0.0
+      WELD_PORT: 8000
+    ports:
+      - "${PORT:-18702}:8000"
+    volumes:
+      - welding_var:/app/var
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python3",
+          "-c",
+          "import urllib.request, sys; r = urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3); sys.exit(0 if r.status == 200 else 1)",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+volumes:
+  welding_var:

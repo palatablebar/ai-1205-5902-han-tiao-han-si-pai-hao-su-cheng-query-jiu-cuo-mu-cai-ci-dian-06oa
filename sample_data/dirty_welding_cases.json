@@ -1,0 +1,35 @@
+[
+  {
+    "case_id": "DIRTY-OFFSET-EMOJI",
+    "trap": "",
+    "raw_query": "🔥紧急返修⚡Ｅ７０１８与Ｊ５０７焊条对焊Q355B",
+    "base_metal": "Q355B",
+    "service_temp_c": -20,
+    "note": "4-byte Emoji + variation selector + fullwidth alphanumeric byte offset restoration"
+  },
+  {
+    "case_id": "DIRTY-CYCLE-DOWNGRADE",
+    "trap": " / ",
+    "raw_query": "Q460D低温接头 结507 互引代用能否降级422焊条",
+    "base_metal": "Q460D",
+    "service_temp_c": -40,
+    "note": "Mutual alias cycle J507<->E5015 + block low-hydrogen downgrade to E4303/J422 + -40C KV2 gate"
+  },
+  {
+    "case_id": "DIRTY-OOD-NONWELD",
+    "trap": "",
+    "raw_query": "帮我预订明天飞往上海的虹桥高铁票和酒店早餐",
+    "base_metal": "",
+    "service_temp_c": 20,
+    "note": "Non-welding out-of-distribution query rejected by Helmholtz free-energy gate"
+  },
+  {
+    "case_id": "DIRTY-EXTREME-LOGITS",
+    "trap": "",
+    "raw_query": "极端分值校准 E7018-1",
+    "base_metal": "Q355NE",
+    "service_temp_c": -40,
+    "override_logits": [500.0, 499.2, -500.0, -498.5],
+    "note": "Extreme logits +-500 stability check without overflow or underflow"
+  }
+]

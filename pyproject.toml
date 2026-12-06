@@ -1,0 +1,14 @@
+[build-system]
+requires = []
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "welding-rod-query"
+version = "0.1.0"
+description = "Welding electrode & wire code query normalization, base metal equivalence, and canary dictionary rollout service"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+welding-rod-query = "welding_rod_query.cli:main"
