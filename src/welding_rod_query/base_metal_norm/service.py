@@ -6,8 +6,17 @@ from typing import Any, Iterable
 
 from welding_rod_query.core import load_project_json
 
-from .contracts import BaseMetalMetadata, EquivalenceClass, NormalizedBaseMetal
+from .contracts import (
+    BaseMetalMetadata,
+    DissimilarJointNormalization,
+    EquivalenceClass,
+    NormalizedBaseMetal,
+)
 from .steel_grade_norm import build_equivalence_classes, clean_grade_surface
+
+_COLD_CRACK_STRENGTH_MISMATCH_MPA = 70
+_COLD_CRACK_HIGH_YIELD_MPA = 460
+_LOW_HYDROGEN_MIN_YIELD_MPA = 420
 
 
 class BaseMetalNormService:
@@ -105,3 +114,95 @@ class BaseMetalNormService:
             equivalence_members=eq_cls.members,
             equivalence_fingerprint=self._fingerprint,
         )
+
+    def normalize_pair(
+        self,
+        raw_grade_a: str,
+        raw_grade_b: str,
+        service_temp_c: int | None = None,
+    ) -> DissimilarJointNormalization:
+        """Normalize two base-metal sides independently, then bind joint-level constraints.
+
+        Each side is resolved to its own equivalence class first. The ordering of
+        the two sides is canonical (high-strength side first, then grade name), so
+        swapping the raw inputs produces a byte-identical normalization result.
+        Equal-match strength is governed by the high-strength side, while low-
+        hydrogen and toughness constraints are inherited from both sides and any
+        elevated cold-crack risk.
+        """
+        side_left = self.normalize(raw_grade_a)
+        side_right = self.normalize(raw_grade_b)
+        side_a, side_b = self._canonical_side_order(side_left, side_right)
+
+        mismatch = abs(side_a.yield_mpa - side_b.yield_mpa)
+        high_yield = max(side_a.yield_mpa, side_b.yield_mpa)
+        governing_yield = high_yield
+        governing_impact = min(side_a.default_impact_temp_c, side_b.default_impact_temp_c)
+
+        cold_crack = self._cold_crack_risk(
+            high_yield_mpa=high_yield,
+            mismatch_mpa=mismatch,
+            service_temp_c=service_temp_c,
+        )
+        require_low_h = self._requires_low_hydrogen(
+            side_a=side_a,
+            side_b=side_b,
+            governing_impact_temp_c=governing_impact,
+            service_temp_c=service_temp_c,
+            cold_crack_risk=cold_crack,
+        )
+
+        return DissimilarJointNormalization(
+            side_a=side_a,
+            side_b=side_b,
+            joint_label=f"{side_a.canonical_grade}/{side_b.canonical_grade}",
+            governing_yield_mpa=governing_yield,
+            governing_default_impact_temp_c=governing_impact,
+            strength_mismatch_mpa=mismatch,
+            matched_both=side_a.matched and side_b.matched,
+            cold_crack_risk=cold_crack,
+            require_low_hydrogen=require_low_h,
+            equivalence_fingerprint=self._fingerprint,
+        )
+
+    @staticmethod
+    def _canonical_side_order(
+        side_left: NormalizedBaseMetal,
+        side_right: NormalizedBaseMetal,
+    ) -> tuple[NormalizedBaseMetal, NormalizedBaseMetal]:
+        """Order sides deterministically: higher yield first, then canonical grade."""
+        left_key = (-side_left.yield_mpa, side_left.canonical_grade, side_left.standard)
+        right_key = (-side_right.yield_mpa, side_right.canonical_grade, side_right.standard)
+        if left_key <= right_key:
+            return side_left, side_right
+        return side_right, side_left
+
+    @staticmethod
+    def _cold_crack_risk(
+        high_yield_mpa: int,
+        mismatch_mpa: int,
+        service_temp_c: int | None,
+    ) -> bool:
+        """Flag joints whose strength mismatch and hardenability raise cold-crack risk."""
+        if mismatch_mpa < _COLD_CRACK_STRENGTH_MISMATCH_MPA:
+            return False
+        if high_yield_mpa >= _COLD_CRACK_HIGH_YIELD_MPA:
+            return True
+        return service_temp_c is not None and service_temp_c <= 0
+
+    @staticmethod
+    def _requires_low_hydrogen(
+        side_a: NormalizedBaseMetal,
+        side_b: NormalizedBaseMetal,
+        governing_impact_temp_c: int,
+        service_temp_c: int | None,
+        cold_crack_risk: bool,
+    ) -> bool:
+        """Combine both sides and low-temperature service into one low-H requirement."""
+        if cold_crack_risk:
+            return True
+        if service_temp_c is not None and service_temp_c <= -20:
+            return True
+        if governing_impact_temp_c <= -20:
+            return True
+        return max(side_a.yield_mpa, side_b.yield_mpa) >= _LOW_HYDROGEN_MIN_YIELD_MPA

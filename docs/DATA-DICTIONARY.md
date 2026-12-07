@@ -6,7 +6,7 @@
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `token_id` | `str` | 词元序号标识，如 `tok_01` |
-| `category` | `TokenCategory` | `FILLER_CODE` / `BASE_METAL` / `WELDER_SHORTHAND` / `COATING_HINT` / `TEMPERATURE_HINT` / `PROCESS_HINT` |
+| `category` | `TokenCategory` | `FILLER_CODE` / `BASE_METAL` / `WELDER_SHORTHAND` / `COATING_HINT` / `TEMPERATURE_HINT` / `PREHEAT_TEMP` / `INTERPASS_TEMP` / `PROCESS_HINT` |
 | `normalized_text` | `str` | NFKC 规范化后的匹配片段 |
 | `canonical_hint` | `str` | 映射后的标准焊材或钢号线索 |
 | `raw_slice` | `str` | 原始字符串对应切片 |
@@ -21,6 +21,24 @@
 | `yield_mpa` | `int` | 最小屈服强度保证值（MPa） |
 | `default_impact_temp_c` | `int` | 钢号对应默认夏比冲击试验温度（℃） |
 | `equivalence_fingerprint` | `str` | 全部等价类的顺序无关 SHA-256 指纹 |
+
+### 1.2a `DissimilarJointNormalization` (M2)
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `side_a` / `side_b` | `NormalizedBaseMetal` | 两侧母材各自归一结果，按高强优先确定性排序 |
+| `joint_label` | `str` | 接头标签，如 `Q460D/Q355B`（与输入顺序无关） |
+| `governing_yield_mpa` | `int` | 等强匹配使用的接头屈服目标（取高强侧） |
+| `governing_default_impact_temp_c` | `int` | 取两侧较严的默认冲击温度 |
+| `strength_mismatch_mpa` | `int` | 两侧屈服强度差（MPa） |
+| `cold_crack_risk` | `bool` | 大强度差 + 高强侧/低温引起的冷裂风险标志 |
+| `require_low_hydrogen` | `bool` | 接头级低氢约束（任一侧、冷裂风险或低温服役触发） |
+
+### 1.2b `thermal_conditions`（M1/M0 编排）
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `service_temp_c` | `int` | 服役最低冲击试验温度，仅由 `service_temp_c`/裸温度或母材默认决定 |
+| `preheat_temp_c` | `int \| None` | 预热温度，独立识别，不进入冲击/氢门槛 |
+| `interpass_temp_c` | `int \| None` | 道间/层间温度，独立识别，不进入冲击/氢门槛 |
 
 ### 1.3 `RewriteGraphResult` (M3)
 | 字段 | 类型 | 说明 |

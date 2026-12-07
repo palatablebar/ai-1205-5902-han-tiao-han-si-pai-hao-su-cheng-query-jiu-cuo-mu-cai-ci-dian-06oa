@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 
 from welding_rod_query.arc_spec_calibrator import ArcSpecCalibratorService
 from welding_rod_query.arc_spec_calibrator.contracts import CandidateFeatureVector
-from welding_rod_query.base_metal_norm import BaseMetalNormService
+from welding_rod_query.base_metal_norm import BaseMetalNormService, DissimilarJointNormalization
 from welding_rod_query.core import (
     ConfigHashMismatchError,
     OptimisticLockConflictError,
@@ -62,26 +62,60 @@ class WeldingQueryEngine:
         service_temp_c: int | None = None,
         expected_config_hash: str | None = None,
         override_logits: Sequence[float] | None = None,
+        base_metal_b: str = "",
+        preheat_temp_c: int | None = None,
+        interpass_temp_c: int | None = None,
     ) -> dict[str, object]:
         """Run end-to-end M1->M2->M3->M4->M5->M7 welding rod query pipeline."""
         with self._lock:
             lex_res = self.lexer.tokenize(raw_query)
-            target_metal = base_metal.strip() or (
-                lex_res.extracted_metal_hints[0] if lex_res.extracted_metal_hints else ""
+            target_metal_a, target_metal_b = self._resolve_joint_metals(
+                base_metal=base_metal,
+                base_metal_b=base_metal_b,
+                metal_hints=lex_res.extracted_metal_hints,
             )
-            metal_res = self.metal_norm.normalize(target_metal)
 
-            if service_temp_c is not None:
-                effective_temp = int(service_temp_c)
-            elif lex_res.detected_temp_c is not None:
-                effective_temp = int(lex_res.detected_temp_c)
+            dissimilar_joint: DissimilarJointNormalization | None = None
+            if target_metal_b:
+                candidate_joint = self.metal_norm.normalize_pair(
+                    target_metal_a,
+                    target_metal_b,
+                    service_temp_c=service_temp_c
+                    if service_temp_c is not None
+                    else lex_res.detected_temp_c,
+                )
+                if candidate_joint.is_dissimilar:
+                    dissimilar_joint = candidate_joint
+                    metal_res = candidate_joint.governing_base_metal()
+                else:
+                    # Two sides that share one equivalence class are the same base
+                    # metal, not a dissimilar joint; fall back to single-metal path.
+                    metal_res = candidate_joint.side_a
             else:
-                effective_temp = metal_res.default_impact_temp_c
+                metal_res = self.metal_norm.normalize(target_metal_a)
+
+            # Thermal conditions are resolved independently so that preheat and
+            # interpass never contaminate the service (impact test) temperature.
+            effective_temp = self._resolve_service_temp(
+                explicit_temp_c=service_temp_c,
+                detected_temp_c=lex_res.detected_temp_c,
+                metal_default_c=metal_res.default_impact_temp_c,
+            )
+            effective_preheat = self._resolve_optional_temp(
+                explicit_temp_c=preheat_temp_c,
+                detected_temp_c=lex_res.detected_preheat_temp_c,
+            )
+            effective_interpass = self._resolve_optional_temp(
+                explicit_temp_c=interpass_temp_c,
+                detected_temp_c=lex_res.detected_interpass_temp_c,
+            )
 
             rewrite_res = self.alias_graph.rewrite_query(
                 lexer_result=lex_res,
                 base_metal=metal_res,
                 expected_config_hash=expected_config_hash,
+                service_temp_c=effective_temp,
+                dissimilar_joint=dissimilar_joint,
             )
 
             candidate_specs = [cand.spec for cand in rewrite_res.candidates]
@@ -90,6 +124,7 @@ class WeldingQueryEngine:
                 base_metal=metal_res,
                 service_temp_c=effective_temp,
                 expected_config_hash=expected_config_hash,
+                dissimilar_joint=dissimilar_joint,
             )
 
             passed_map = {item.filler_code: item for item in gate_res.passed}
@@ -140,6 +175,14 @@ class WeldingQueryEngine:
                 "config_hash": rewrite_res.config_hash,
                 "version_tag": rewrite_res.version_tag,
                 "effective_service_temp_c": effective_temp,
+                "effective_preheat_temp_c": effective_preheat,
+                "effective_interpass_temp_c": effective_interpass,
+                "thermal_conditions": {
+                    "service_temp_c": effective_temp,
+                    "preheat_temp_c": effective_preheat,
+                    "interpass_temp_c": effective_interpass,
+                },
+                "dissimilar_joint": dissimilar_joint.to_dict() if dissimilar_joint is not None else None,
                 "lexer": lex_res.to_dict(),
                 "base_metal": metal_res.to_dict(),
                 "rewrite_graph": rewrite_res.to_dict(),
@@ -148,6 +191,68 @@ class WeldingQueryEngine:
                 "final_recommendations": recommended_codes,
                 "ledger_entry": ledger_entry.to_dict(),
             }
+
+    @staticmethod
+    def _resolve_joint_metals(
+        base_metal: str,
+        base_metal_b: str,
+        metal_hints: Sequence[str],
+    ) -> tuple[str, str]:
+        """Resolve the two base-metal sides of a possibly dissimilar joint.
+
+        Explicit ``base_metal``/``base_metal_b`` fields win. When only one side
+        is given explicitly, the second side is taken from the remaining metal
+        hint in the query text (i.e. the other half of a dissimilar joint).
+        """
+        explicit_a = base_metal.strip()
+        explicit_b = base_metal_b.strip()
+        if explicit_a and explicit_b:
+            return explicit_a, explicit_b
+
+        hints = [h for h in metal_hints if h and h.strip()]
+        if explicit_a:
+            for hint in hints:
+                if hint != explicit_a:
+                    return explicit_a, hint
+            return explicit_a, ""
+
+        if explicit_b:
+            for hint in hints:
+                if hint != explicit_b:
+                    return hint, explicit_b
+            return "", explicit_b
+
+        if len(hints) >= 2:
+            # Corpus order is not a contract: ordering is canonicalized by M2.
+            return hints[0], hints[1]
+        if len(hints) == 1:
+            return hints[0], ""
+        return "", ""
+
+    @staticmethod
+    def _resolve_service_temp(
+        explicit_temp_c: int | None,
+        detected_temp_c: int | None,
+        metal_default_c: int,
+    ) -> int:
+        """Resolve service temperature from explicit/decimal-lexed input or metal default."""
+        if explicit_temp_c is not None:
+            return int(explicit_temp_c)
+        if detected_temp_c is not None:
+            return int(detected_temp_c)
+        return int(metal_default_c)
+
+    @staticmethod
+    def _resolve_optional_temp(
+        explicit_temp_c: int | None,
+        detected_temp_c: int | None,
+    ) -> int | None:
+        """Resolve optional preheat/interpass temperature without service fallback."""
+        if explicit_temp_c is not None:
+            return int(explicit_temp_c)
+        if detected_temp_c is not None:
+            return int(detected_temp_c)
+        return None
 
 
 def _make_handler(engine: WeldingQueryEngine) -> type[BaseHTTPRequestHandler]:
@@ -223,12 +328,19 @@ def _make_handler(engine: WeldingQueryEngine) -> type[BaseHTTPRequestHandler]:
                         return
                     temp_raw = body.get("service_temp_c")
                     service_temp = int(temp_raw) if temp_raw is not None else None
+                    preheat_raw = body.get("preheat_temp_c")
+                    preheat_temp = int(preheat_raw) if preheat_raw is not None else None
+                    interpass_raw = body.get("interpass_temp_c")
+                    interpass_temp = int(interpass_raw) if interpass_raw is not None else None
                     result = engine.process_query(
                         raw_query=raw_query,
                         base_metal=str(body.get("base_metal", "")),
                         service_temp_c=service_temp,
                         expected_config_hash=body.get("expected_config_hash"),
                         override_logits=body.get("override_logits"),
+                        base_metal_b=str(body.get("base_metal_b", "")),
+                        preheat_temp_c=preheat_temp,
+                        interpass_temp_c=interpass_temp,
                     )
                     self._send_json(HTTPStatus.OK, result)
                     return

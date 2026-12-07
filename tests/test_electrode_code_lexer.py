@@ -71,6 +71,33 @@ class TestElectrodeCodeLexer(unittest.TestCase):
         temp_tokens = [t for t in result.tokens if t.category == TokenCategory.TEMPERATURE_HINT]
         self.assertEqual(len(temp_tokens), 1)
 
+    def test_preheat_and_interpass_are_separate_from_service_temp(self) -> None:
+        """Preheat/interpass temperatures never contaminate the service temperature."""
+        result = self.lexer.tokenize("预热150℃ 道间温度不高于200℃ Q355B对接Q460D")
+        self.assertIsNone(result.detected_temp_c)
+        self.assertEqual(result.detected_preheat_temp_c, 150)
+        self.assertEqual(result.detected_interpass_temp_c, 200)
+        categories = {t.category for t in result.tokens}
+        self.assertIn(TokenCategory.PREHEAT_TEMP, categories)
+        self.assertIn(TokenCategory.INTERPASS_TEMP, categories)
+        self.assertNotIn(TokenCategory.TEMPERATURE_HINT, categories)
+
+    def test_thermal_conditions_are_order_invariant(self) -> None:
+        """Same thermal inputs in either textual order yield the same snapshot."""
+        first = self.lexer.tokenize("预热150℃ 道间温度200℃ Q355B对接Q460D")
+        second = self.lexer.tokenize("道间温度200℃ 预热150℃ Q355B对接Q460D")
+        self.assertEqual(first.thermal_conditions(), second.thermal_conditions())
+        self.assertEqual(first.thermal_conditions()["preheat_temp_c"], 150)
+        self.assertEqual(first.thermal_conditions()["interpass_temp_c"], 200)
+        self.assertIsNone(first.thermal_conditions()["service_temp_c"])
+
+    def test_service_temp_still_extracted_alone(self) -> None:
+        """A bare ℃ value remains a service temperature hint."""
+        result = self.lexer.tokenize("Q355B对接Q460D -20℃")
+        self.assertEqual(result.detected_temp_c, -20)
+        self.assertIsNone(result.detected_preheat_temp_c)
+        self.assertIsNone(result.detected_interpass_temp_c)
+
     def test_non_welding_query_has_zero_domain_coverage(self) -> None:
         """Non-welding query yields empty hints and zero domain token coverage."""
         result = self.lexer.tokenize("帮我预订明天上午去上海的高铁票")

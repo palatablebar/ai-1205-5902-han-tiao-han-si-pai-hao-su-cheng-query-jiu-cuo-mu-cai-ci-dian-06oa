@@ -136,6 +136,157 @@ class TestEndToEndWeldingQuery(unittest.TestCase):
             httpd.server_close()
             thread.join(timeout=2)
 
+    def test_dissimilar_joint_query_normalizes_both_sides_and_equal_matches(self) -> None:
+        """Dissimilar joint query returns joint-scoped filler recommendations."""
+        engine = WeldingQueryEngine(db_path=self.db_path)
+        res = engine.process_query(
+            raw_query="Q355B 与 Q460D 异种钢对接 507焊条",
+            base_metal="Q355B",
+            base_metal_b="Q460D",
+            service_temp_c=-20,
+        )
+        joint = res["dissimilar_joint"]
+        self.assertTrue(joint["is_dissimilar"])
+        self.assertEqual(joint["joint_label"], "Q460D/Q355B")
+        self.assertEqual(joint["governing_yield_mpa"], 460)
+        self.assertEqual(res["base_metal"]["canonical_grade"], "Q460D/Q355B")
+        passed = [p["filler_code"] for p in res["toughness_gate"]["passed"]]
+        self.assertEqual(passed, ["E8018-G", "E5515-G"])
+        self.assertNotIn("E5015", passed)
+        rec_codes = [r["code"] for r in res["final_recommendations"]]
+        self.assertEqual(rec_codes, ["E8018-G", "E5515-G"])
+
+    def test_dissimilar_joint_is_input_order_invariant_end_to_end(self) -> None:
+        """Swapping base_metal and base_metal_b yields the same service recommendations."""
+        engine = WeldingQueryEngine(db_path=self.db_path)
+        first = engine.process_query(
+            raw_query="异种钢对接 507焊条",
+            base_metal="Q355B",
+            base_metal_b="Q460D",
+            service_temp_c=-20,
+        )
+        second = engine.process_query(
+            raw_query="异种钢对接 507焊条",
+            base_metal="Q460D",
+            base_metal_b="Q355B",
+            service_temp_c=-20,
+        )
+        self.assertEqual(first["dissimilar_joint"], second["dissimilar_joint"])
+        self.assertEqual(
+            [r["code"] for r in first["final_recommendations"]],
+            [r["code"] for r in second["final_recommendations"]],
+        )
+        self.assertEqual(
+            [t["filler_code"] for t in first["toughness_gate"]["blocked_tickets"]],
+            [t["filler_code"] for t in second["toughness_gate"]["blocked_tickets"]],
+        )
+
+    def test_dissimilar_joint_second_side_inferred_from_query(self) -> None:
+        """A single explicit base_metal plus a differing query hint forms the joint."""
+        engine = WeldingQueryEngine(db_path=self.db_path)
+        res = engine.process_query(
+            raw_query="Q460D 异种钢对接",
+            base_metal="Q355B",
+            service_temp_c=-20,
+        )
+        self.assertIsNotNone(res["dissimilar_joint"])
+        self.assertEqual(res["dissimilar_joint"]["joint_label"], "Q460D/Q355B")
+
+    def test_dissimilar_joint_low_temp_service_blocks_acidic_electrode(self) -> None:
+        """Low-temperature dissimilar joint raises low-H requirement and blocks acidic filler."""
+        engine = WeldingQueryEngine(db_path=self.db_path)
+        res = engine.process_query(
+            raw_query="异种钢低温接头 422焊条",
+            base_metal="Q355B",
+            base_metal_b="Q460D",
+            service_temp_c=-40,
+        )
+        self.assertTrue(res["dissimilar_joint"]["require_low_hydrogen"])
+        candidate_codes = [c["code"] for c in res["rewrite_graph"]["candidates"]]
+        self.assertNotIn("E4303", candidate_codes)
+        self.assertNotIn("E6010", candidate_codes)
+        blocked_targets = {b["target_node"] for b in res["rewrite_graph"]["blocked_downgrades"]}
+        self.assertIn("E4303", blocked_targets)
+        rec_codes = [r["code"] for r in res["final_recommendations"]]
+        self.assertNotIn("E4303", rec_codes)
+        self.assertNotIn("E6010", rec_codes)
+
+    def test_alias_equivalent_sides_are_not_treated_as_dissimilar(self) -> None:
+        """Two aliases of the same grade collapse to one base metal, not a joint."""
+        engine = WeldingQueryEngine(db_path=self.db_path)
+        res = engine.process_query(
+            raw_query="Q345B 与 16Mn 对接 507焊条",
+            base_metal="Q345B",
+            base_metal_b="16Mn",
+            service_temp_c=-20,
+        )
+        self.assertIsNone(res["dissimilar_joint"])
+        self.assertEqual(res["base_metal"]["canonical_grade"], "Q355B")
+
+    def test_preheat_and_interpass_do_not_change_service_temperature(self) -> None:
+        """Preheat/interpass are identified separately and never become the service temp."""
+        engine = WeldingQueryEngine(db_path=self.db_path)
+        forward = engine.process_query(
+            raw_query="预热150℃ 道间温度200℃ Q355B对接Q460D 用507焊条",
+            base_metal="Q355B",
+            base_metal_b="Q460D",
+        )
+        swapped = engine.process_query(
+            raw_query="道间温度200℃ 预热150℃ Q355B对接Q460D 用507焊条",
+            base_metal="Q460D",
+            base_metal_b="Q355B",
+        )
+        self.assertEqual(forward["thermal_conditions"], swapped["thermal_conditions"])
+        self.assertEqual(forward["thermal_conditions"]["preheat_temp_c"], 150)
+        self.assertEqual(forward["thermal_conditions"]["interpass_temp_c"], 200)
+        # Neither 150 nor 200 leaks into the service temperature; joint default applies.
+        self.assertNotIn(forward["effective_service_temp_c"], (150, 200))
+        self.assertEqual(
+            forward["effective_service_temp_c"], swapped["effective_service_temp_c"]
+        )
+        self.assertEqual(
+            [r["code"] for r in forward["final_recommendations"]],
+            [r["code"] for r in swapped["final_recommendations"]],
+        )
+
+    def test_live_http_dissimilar_joint_query_fields(self) -> None:
+        """HTTP query endpoint accepts base_metal_b and preheat/interpass fields."""
+        httpd, _ = create_server(host="127.0.0.1", port=0, db_path=self.db_path)
+        port = httpd.server_address[1]
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/v1/welding/query",
+                data=json.dumps(
+                    {
+                        "query": "异种钢对接 507焊条",
+                        "base_metal": "Q355B",
+                        "base_metal_b": "Q460D",
+                        "service_temp_c": -20,
+                        "preheat_temp_c": 150,
+                        "interpass_temp_c": 200,
+                    }
+                ).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=3) as resp:
+                self.assertEqual(resp.status, 200)
+                body = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(body["dissimilar_joint"]["joint_label"], "Q460D/Q355B")
+                self.assertEqual(body["thermal_conditions"]["preheat_temp_c"], 150)
+                self.assertEqual(body["thermal_conditions"]["interpass_temp_c"], 200)
+                self.assertEqual(body["effective_service_temp_c"], -20)
+                self.assertEqual(
+                    [r["code"] for r in body["final_recommendations"]],
+                    ["E8018-G", "E5515-G"],
+                )
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            thread.join(timeout=2)
+
     def test_live_http_canary_publish_optimistic_lock_conflict_and_revert(self) -> None:
         """Live HTTP server returns 409 on stale revision publish and supports clean revert."""
         httpd, _ = create_server(host="127.0.0.1", port=0, db_path=self.db_path)

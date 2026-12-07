@@ -81,6 +81,7 @@ class ToughnessGateResult:
     max_hydrogen_ml: float
     passed: tuple[PassedFillerEvaluation, ...] = field(default_factory=tuple)
     blocked_tickets: tuple[ToughnessBlockTicket, ...] = field(default_factory=tuple)
+    dissimilar_joint: dict[str, object] | None = None
 
     def to_dict(self) -> dict[str, object]:
         """Serialize gate evaluation result into JSON-compatible dict."""
@@ -91,6 +92,7 @@ class ToughnessGateResult:
             "service_temp_c": self.service_temp_c,
             "required_kv2_joules": round(self.required_kv2_joules, 2),
             "max_hydrogen_ml": round(self.max_hydrogen_ml, 2),
+            "dissimilar_joint": self.dissimilar_joint,
             "passed": [
                 {
                     "filler_code": item.filler_code,

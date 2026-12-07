@@ -120,6 +120,46 @@ class TestToughnessFloorGate(unittest.TestCase):
         ratios = [p.margin_ratio for p in result.passed]
         self.assertEqual(ratios, sorted(ratios, reverse=True))
 
+    def test_dissimilar_joint_gate_takes_stricter_side(self) -> None:
+        """Joint gate adopts stricter KV2 floor and tighter hydrogen ceiling from both sides."""
+        joint = self.metal_norm.normalize_pair("Q355B", "Q460D", service_temp_c=-20)
+        metal = joint.governing_base_metal()
+        result = self.gate.evaluate(
+            candidate_specs=[self.specs["E5015"], self.specs["E8018-G"]],
+            base_metal=metal,
+            service_temp_c=-20,
+            dissimilar_joint=joint,
+        )
+        self.assertEqual(result.required_kv2_joules, 47.0)
+        self.assertEqual(result.max_hydrogen_ml, 4.5)
+        self.assertEqual([p.filler_code for p in result.passed], ["E8018-G"])
+        blocked = {t.filler_code: t.violation_codes for t in result.blocked_tickets}
+        self.assertIn("E5015", blocked)
+        self.assertIn("UNDERMATCHED_YIELD_STRENGTH", blocked["E5015"])
+        self.assertEqual(result.to_dict()["dissimilar_joint"]["joint_label"], "Q460D/Q355B")
+
+    def test_dissimilar_joint_block_tickets_are_order_invariant(self) -> None:
+        """Blocking outcome must not depend on which side was supplied first."""
+        forward = self.metal_norm.normalize_pair("Q355B", "Q460D", service_temp_c=-20)
+        reversed_order = self.metal_norm.normalize_pair("Q460D", "Q355B", service_temp_c=-20)
+        first = self.gate.evaluate(
+            [self.specs["E7018"], self.specs["E8018-G"]],
+            forward.governing_base_metal(),
+            -20,
+            dissimilar_joint=forward,
+        )
+        second = self.gate.evaluate(
+            [self.specs["E7018"], self.specs["E8018-G"]],
+            reversed_order.governing_base_metal(),
+            -20,
+            dissimilar_joint=reversed_order,
+        )
+        self.assertEqual([p.filler_code for p in first.passed], [p.filler_code for p in second.passed])
+        self.assertEqual(
+            [t.filler_code for t in first.blocked_tickets],
+            [t.filler_code for t in second.blocked_tickets],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

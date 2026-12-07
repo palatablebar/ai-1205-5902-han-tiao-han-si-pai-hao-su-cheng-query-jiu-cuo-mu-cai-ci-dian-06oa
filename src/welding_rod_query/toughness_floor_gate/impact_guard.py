@@ -5,7 +5,10 @@ from __future__ import annotations
 import hashlib
 from typing import Iterable
 
-from welding_rod_query.base_metal_norm import NormalizedBaseMetal
+from welding_rod_query.base_metal_norm import (
+    DissimilarJointNormalization,
+    NormalizedBaseMetal,
+)
 from welding_rod_query.filler_alias_graph import FillerMetalSpec
 
 from .contracts import (
@@ -15,12 +18,8 @@ from .contracts import (
 )
 
 
-def resolve_required_thresholds(
-    profile: ToughnessPolicyProfile,
-    base_metal: NormalizedBaseMetal,
-    service_temp_c: int,
-) -> tuple[float, float, bool]:
-    """Compute effective KV2 floor (J), max diffusible [H] (mL/100g), and low-H flag."""
+def _temperature_floor(profile: ToughnessPolicyProfile, service_temp_c: int) -> float:
+    """Interpolate the temperature-indexed KV2 floor for the service temperature."""
     temp_points = sorted(profile.temperature_c_floors.items())
     base_temp_floor = 34.0
     if temp_points:
@@ -33,20 +32,73 @@ def resolve_required_thresholds(
                     matched_floor = floor_j
                     break
             base_temp_floor = matched_floor
+    return base_temp_floor
 
-    grade_rule = profile.grade_overrides.get(base_metal.canonical_grade, {})
-    grade_kv2 = float(grade_rule.get("min_kv2_joules", 27.0))
-    required_kv2 = max(base_temp_floor, grade_kv2) + profile.strict_kv2_margin_joules
 
+def _hydrogen_cap(
+    profile: ToughnessPolicyProfile,
+    grade_rule: dict[str, object],
+    service_temp_c: int,
+) -> float:
+    """Resolve diffusible hydrogen ceiling for one grade rule at service temperature."""
     raw_h_cap = float(grade_rule.get("max_hydrogen_ml", profile.default_max_hydrogen_ml))
     if service_temp_c <= -40:
         raw_h_cap = min(raw_h_cap, 4.5)
     elif service_temp_c <= -20:
         raw_h_cap = min(raw_h_cap, 5.0)
-    max_hydrogen = max(2.0, raw_h_cap - profile.strict_hydrogen_margin_ml)
+    return max(2.0, raw_h_cap - profile.strict_hydrogen_margin_ml)
 
+
+def resolve_required_thresholds(
+    profile: ToughnessPolicyProfile,
+    base_metal: NormalizedBaseMetal,
+    service_temp_c: int,
+) -> tuple[float, float, bool]:
+    """Compute effective KV2 floor (J), max diffusible [H] (mL/100g), and low-H flag."""
+    base_temp_floor = _temperature_floor(profile, service_temp_c)
+    grade_rule = profile.grade_overrides.get(base_metal.canonical_grade, {})
+    grade_kv2 = float(grade_rule.get("min_kv2_joules", 27.0))
+    required_kv2 = max(base_temp_floor, grade_kv2) + profile.strict_kv2_margin_joules
+    max_hydrogen = _hydrogen_cap(profile, grade_rule, service_temp_c)
     require_low_h = bool(grade_rule.get("require_low_hydrogen", service_temp_c <= -20))
     return required_kv2, max_hydrogen, require_low_h
+
+
+def resolve_joint_thresholds(
+    profile: ToughnessPolicyProfile,
+    joint: DissimilarJointNormalization,
+    service_temp_c: int,
+) -> tuple[float, float, bool]:
+    """Merge both sides of a dissimilar joint into a single gating envelope.
+
+    KV2 floor adopts the stricter side, hydrogen ceiling adopts the tighter
+    side, and the low-hydrogen requirement is enabled if either side or the
+    joint-level cold-crack risk demands it.
+    """
+    base_temp_floor = _temperature_floor(profile, service_temp_c)
+    kv2_floors: list[float] = [base_temp_floor]
+    hydrogen_caps: list[float] = []
+    require_low_h = bool(
+        joint.require_low_hydrogen
+        or joint.cold_crack_risk
+        or service_temp_c <= -20
+    )
+
+    for side in (joint.side_a, joint.side_b):
+        rule = profile.grade_overrides.get(side.canonical_grade, {})
+        kv2_floors.append(float(rule.get("min_kv2_joules", 27.0)))
+        hydrogen_caps.append(_hydrogen_cap(profile, rule, service_temp_c))
+        if bool(rule.get("require_low_hydrogen", False)):
+            require_low_h = True
+
+    required_kv2 = max(kv2_floors) + profile.strict_kv2_margin_joules
+    max_hydrogen = min(hydrogen_caps) if hydrogen_caps else profile.default_max_hydrogen_ml
+    return required_kv2, max_hydrogen, require_low_h
+
+
+def joint_strength_floor(joint: DissimilarJointNormalization) -> float:
+    """Minimum filler yield to equal-match the high-strength side (25 MPa tolerance)."""
+    return float(joint.governing_yield_mpa - 25)
 
 
 def evaluate_filler_candidates(
@@ -54,13 +106,21 @@ def evaluate_filler_candidates(
     profile: ToughnessPolicyProfile,
     base_metal: NormalizedBaseMetal,
     service_temp_c: int,
+    dissimilar_joint: DissimilarJointNormalization | None = None,
 ) -> tuple[list[PassedFillerEvaluation], list[ToughnessBlockTicket], float, float]:
     """Screen each candidate filler metal and emit block tickets for non-compliant items."""
-    required_kv2, max_hydrogen, require_low_h = resolve_required_thresholds(
-        profile=profile,
-        base_metal=base_metal,
-        service_temp_c=service_temp_c,
-    )
+    if dissimilar_joint is None:
+        required_kv2, max_hydrogen, require_low_h = resolve_required_thresholds(
+            profile=profile,
+            base_metal=base_metal,
+            service_temp_c=service_temp_c,
+        )
+    else:
+        required_kv2, max_hydrogen, require_low_h = resolve_joint_thresholds(
+            profile=profile,
+            joint=dissimilar_joint,
+            service_temp_c=service_temp_c,
+        )
 
     passed: list[PassedFillerEvaluation] = []
     blocked: list[ToughnessBlockTicket] = []
@@ -83,6 +143,10 @@ def evaluate_filler_candidates(
 
         if base_metal.matched and spec.min_yield_mpa < base_metal.yield_mpa - 25:
             violations.append("UNDERMATCHED_YIELD_STRENGTH")
+
+        if dissimilar_joint is not None and spec.min_yield_mpa < joint_strength_floor(dissimilar_joint):
+            if "UNDERMATCHED_YIELD_STRENGTH" not in violations:
+                violations.append("UNDERMATCHED_YIELD_STRENGTH")
 
         if violations:
             digest = hashlib.sha256(

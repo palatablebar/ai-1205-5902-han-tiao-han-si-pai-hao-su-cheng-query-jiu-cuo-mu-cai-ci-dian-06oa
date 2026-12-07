@@ -14,6 +14,8 @@ class TokenCategory(str, Enum):
     WELDER_SHORTHAND = "WELDER_SHORTHAND"
     COATING_HINT = "COATING_HINT"
     TEMPERATURE_HINT = "TEMPERATURE_HINT"
+    PREHEAT_TEMP = "PREHEAT_TEMP"
+    INTERPASS_TEMP = "INTERPASS_TEMP"
     PROCESS_HINT = "PROCESS_HINT"
 
 
@@ -55,8 +57,18 @@ class LexerResult:
     extracted_filler_hints: tuple[str, ...] = field(default_factory=tuple)
     extracted_metal_hints: tuple[str, ...] = field(default_factory=tuple)
     detected_temp_c: int | None = None
+    detected_preheat_temp_c: int | None = None
+    detected_interpass_temp_c: int | None = None
     domain_token_coverage: float = 0.0
     byte_offsets_verified: bool = True
+
+    def thermal_conditions(self) -> dict[str, int | None]:
+        """Return order-independent thermal condition snapshot of the query."""
+        return {
+            "service_temp_c": self.detected_temp_c,
+            "preheat_temp_c": self.detected_preheat_temp_c,
+            "interpass_temp_c": self.detected_interpass_temp_c,
+        }
 
     def to_dict(self) -> dict[str, object]:
         """Serialize lexer output to JSON-compatible dictionary."""
@@ -65,6 +77,9 @@ class LexerResult:
             "raw_byte_length": self.raw_byte_length,
             "normalized_query": self.normalized_query,
             "detected_temp_c": self.detected_temp_c,
+            "detected_preheat_temp_c": self.detected_preheat_temp_c,
+            "detected_interpass_temp_c": self.detected_interpass_temp_c,
+            "thermal_conditions": self.thermal_conditions(),
             "domain_token_coverage": round(self.domain_token_coverage, 4),
             "byte_offsets_verified": self.byte_offsets_verified,
             "extracted_filler_hints": list(self.extracted_filler_hints),

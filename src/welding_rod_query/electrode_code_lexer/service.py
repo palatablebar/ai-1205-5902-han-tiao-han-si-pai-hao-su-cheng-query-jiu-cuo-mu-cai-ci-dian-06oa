@@ -14,7 +14,7 @@ class ElectrodeLexerService:
         if not isinstance(raw_query, str):
             raise TypeError("raw_query must be a str")
         raw_bytes = raw_query.encode("utf-8")
-        normalized, tokens, detected_temp_c, offsets_ok = scan_welding_tokens(raw_query)
+        normalized, tokens, detected_temp_c, preheat_c, interpass_c, offsets_ok = scan_welding_tokens(raw_query)
 
         filler_hints: list[str] = []
         metal_hints: list[str] = []
@@ -40,6 +40,8 @@ class ElectrodeLexerService:
             extracted_filler_hints=tuple(filler_hints),
             extracted_metal_hints=tuple(metal_hints),
             detected_temp_c=detected_temp_c,
+            detected_preheat_temp_c=preheat_c,
+            detected_interpass_temp_c=interpass_c,
             domain_token_coverage=coverage,
             byte_offsets_verified=offsets_ok,
         )

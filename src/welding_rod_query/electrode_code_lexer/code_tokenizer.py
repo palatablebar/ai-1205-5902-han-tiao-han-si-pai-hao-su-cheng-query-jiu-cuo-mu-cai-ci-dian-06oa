@@ -87,6 +87,26 @@ _LEX_RULES: tuple[tuple[TokenCategory, re.Pattern[str], float], ...] = (
         0.92,
     ),
     (
+        TokenCategory.PREHEAT_TEMP,
+        re.compile(
+            r"(?:"
+            r"(?:预热温度|预热至|预热)\s*[:：]?\s*(?:不低于|不小于|至少|不低于于|≥|>)?\s*(-?\d{1,3})\s*(?:℃|°C|度|[Cc](?![A-Za-z]))"
+            r"|(-?\d{1,3})\s*(?:℃|°C|度)(?:预热|预热温度)"
+            r")"
+        ),
+        0.94,
+    ),
+    (
+        TokenCategory.INTERPASS_TEMP,
+        re.compile(
+            r"(?:"
+            r"(?:道间温度|层间温度|道间|层间)\s*[:：]?\s*(?:不高于|不大于|最高|≤|<)?\s*(-?\d{1,3})\s*(?:℃|°C|度|[Cc](?![A-Za-z]))"
+            r"|(-?\d{1,3})\s*(?:℃|°C|度)(?:道间温度|层间温度|道间|层间)"
+            r")"
+        ),
+        0.94,
+    ),
+    (
         TokenCategory.TEMPERATURE_HINT,
         re.compile(r"(-?\d{1,3})\s*(?:℃|°C|度|[Cc](?![A-Za-z]))"),
         0.95,
@@ -149,7 +169,9 @@ def _canonicalize_token_text(category: TokenCategory, text: str) -> str:
     return cleaned
 
 
-def scan_welding_tokens(raw_text: str) -> tuple[str, list[ElectrodeToken], int | None, bool]:
+def scan_welding_tokens(
+    raw_text: str,
+) -> tuple[str, list[ElectrodeToken], int | None, int | None, int | None, bool]:
     """Scan normalized text into non-overlapping tokens with verified UTF-8 byte spans."""
     normalized, span_map = build_nfkc_byte_span_map(raw_text)
     raw_bytes = raw_text.encode("utf-8")
@@ -168,6 +190,8 @@ def scan_welding_tokens(raw_text: str) -> tuple[str, list[ElectrodeToken], int |
 
     tokens: list[ElectrodeToken] = []
     detected_temp_c: int | None = None
+    detected_preheat_c: int | None = None
+    detected_interpass_c: int | None = None
     all_offsets_ok = True
 
     for start, end, category, matched_text, conf in candidates:
@@ -195,6 +219,18 @@ def scan_welding_tokens(raw_text: str) -> tuple[str, list[ElectrodeToken], int |
                 val = int(temp_match.group(0))
                 if -100 <= val <= 400:
                     detected_temp_c = val
+        elif category == TokenCategory.PREHEAT_TEMP:
+            temp_match = re.search(r"-?\d{1,3}", matched_text)
+            if temp_match:
+                val = int(temp_match.group(0))
+                if -100 <= val <= 400:
+                    detected_preheat_c = val
+        elif category == TokenCategory.INTERPASS_TEMP:
+            temp_match = re.search(r"-?\d{1,3}", matched_text)
+            if temp_match:
+                val = int(temp_match.group(0))
+                if -100 <= val <= 400:
+                    detected_interpass_c = val
 
         tokens.append(
             ElectrodeToken(
@@ -211,4 +247,11 @@ def scan_welding_tokens(raw_text: str) -> tuple[str, list[ElectrodeToken], int |
             )
         )
 
-    return normalized, tokens, detected_temp_c, all_offsets_ok
+    return (
+        normalized,
+        tokens,
+        detected_temp_c,
+        detected_preheat_c,
+        detected_interpass_c,
+        all_offsets_ok,
+    )

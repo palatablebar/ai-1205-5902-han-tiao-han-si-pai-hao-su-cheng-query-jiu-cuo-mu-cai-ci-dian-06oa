@@ -94,6 +94,35 @@ class TestBaseMetalNorm(unittest.TestCase):
         self.assertTrue(res.matched)
         self.assertEqual(res.canonical_grade, "A572Gr50")
 
+    def test_dissimilar_pair_normalizes_each_side_then_governs_high_strength(self) -> None:
+        """Dissimilar joint normalizes both sides and equal-matches the high side."""
+        svc = BaseMetalNormService()
+        joint = svc.normalize_pair("Q460ND", "16Mn")
+        self.assertEqual(joint.side_a.canonical_grade, "Q460D")
+        self.assertEqual(joint.side_b.canonical_grade, "Q355B")
+        self.assertEqual(joint.governing_yield_mpa, 460)
+        self.assertEqual(joint.governing_side.canonical_grade, "Q460D")
+        self.assertEqual(joint.strength_mismatch_mpa, 105)
+        self.assertTrue(joint.cold_crack_risk)
+        self.assertTrue(joint.require_low_hydrogen)
+        self.assertEqual(joint.governing_base_metal().yield_mpa, 460)
+
+    def test_dissimilar_pair_is_order_invariant(self) -> None:
+        """Swapping the two raw sides yields byte-identical joint normalization."""
+        svc = BaseMetalNormService()
+        forward = svc.normalize_pair("Q355B", "Q460D", service_temp_c=-20)
+        reversed_order = svc.normalize_pair("Q460D", "Q355B", service_temp_c=-20)
+        self.assertEqual(forward.joint_label, reversed_order.joint_label)
+        self.assertEqual(forward.to_dict(), reversed_order.to_dict())
+
+    def test_dissimilar_pair_low_temperature_requires_low_hydrogen(self) -> None:
+        """Cold service temperature enables the joint-level low-hydrogen rule."""
+        svc = BaseMetalNormService()
+        room = svc.normalize_pair("Q355B", "Q355D", service_temp_c=20)
+        cold = svc.normalize_pair("Q355B", "Q355D", service_temp_c=-40)
+        self.assertFalse(room.cold_crack_risk)
+        self.assertTrue(cold.require_low_hydrogen)
+
 
 if __name__ == "__main__":
     unittest.main()

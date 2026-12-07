@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from typing import Any, Iterable
 
-from welding_rod_query.base_metal_norm import BaseMetalNormService, NormalizedBaseMetal
+from welding_rod_query.base_metal_norm import (
+    BaseMetalNormService,
+    DissimilarJointNormalization,
+    NormalizedBaseMetal,
+)
 from welding_rod_query.core import ConfigHashMismatchError, compute_config_hash, load_project_json
 from welding_rod_query.electrode_code_lexer import ElectrodeLexerService, LexerResult
 
@@ -15,6 +19,13 @@ from .contracts import (
     RewriteCandidate,
     RewriteGraphResult,
 )
+
+_JOINT_STRENGTH_TOLERANCE_MPA = 25
+
+
+def joint_strength_floor(joint: DissimilarJointNormalization) -> float:
+    """Minimum filler yield that equal-matches the high-strength joint side."""
+    return float(joint.governing_yield_mpa - _JOINT_STRENGTH_TOLERANCE_MPA)
 
 
 class FillerAliasGraphService:
@@ -141,6 +152,8 @@ class FillerAliasGraphService:
         lexer_result: LexerResult,
         base_metal: NormalizedBaseMetal,
         expected_config_hash: str | None = None,
+        service_temp_c: int | None = None,
+        dissimilar_joint: DissimilarJointNormalization | None = None,
     ) -> RewriteGraphResult:
         """Expand filler hints across cycle-free DAG using safety-constrained beam search."""
         if expected_config_hash is not None and expected_config_hash != self._active_config_hash:
@@ -154,18 +167,24 @@ class FillerAliasGraphService:
         if not seeds and base_metal.matched:
             seeds = ["E7018"] if base_metal.yield_mpa < 440 else ["E8018-G"]
 
-        require_low_hydrogen = base_metal.matched and (
-            base_metal.yield_mpa >= 355 and base_metal.default_impact_temp_c <= -20
-        ) or any(
-            (self._alias_to_spec.get(s) and self._alias_to_spec[s].hydrogen_rank >= 2)
-            for s in seeds
+        require_low_hydrogen = bool(
+            (base_metal.matched and base_metal.yield_mpa >= 355 and base_metal.default_impact_temp_c <= -20)
+            or (dissimilar_joint is not None and dissimilar_joint.require_low_hydrogen)
+            or (service_temp_c is not None and service_temp_c <= -20)
+            or any(
+                (self._alias_to_spec.get(s) and self._alias_to_spec[s].hydrogen_rank >= 2)
+                for s in seeds
+            )
         )
 
+        joint_label = dissimilar_joint.joint_label if dissimilar_joint is not None else ""
         cache_key = (
             self._active_config_hash,
             tuple(seeds),
             base_metal.canonical_grade,
+            joint_label,
             bool(require_low_hydrogen),
+            service_temp_c,
         )
         cached = self._query_cache.get(cache_key)
         if cached is not None:
@@ -190,25 +209,34 @@ class FillerAliasGraphService:
             require_low_hydrogen=require_low_hydrogen,
         )
 
-        # Ensure suitable base-metal compliant fallback candidates are ranked when beam is narrow
-        if base_metal.matched and len(best_paths) < 2:
+        # Ensure suitable joint-compliant fallbacks are ranked when the beam is narrow.
+        # For dissimilar joints, equal-match targets the high-strength side while
+        # strength inherited from the low-strength side must also be preserved.
+        # Dissimilar joints always get an equal-match injection because the low-
+        # strength side may only seed low-strength fillers.
+        inject_fallback = len(best_paths) < 2 or dissimilar_joint is not None
+        min_yield_target = (
+            dissimilar_joint.governing_yield_mpa
+            if dissimilar_joint is not None
+            else base_metal.yield_mpa
+        )
+        if base_metal.matched and inject_fallback:
             for spec in self._specs.values():
                 if spec.code in best_paths:
                     continue
                 if require_low_hydrogen and spec.hydrogen_rank == 0:
                     continue
-                if spec.min_yield_mpa >= base_metal.yield_mpa - 20:
+                if spec.min_yield_mpa >= min_yield_target - 20:
                     best_paths[spec.code] = ((spec.code,), 0.62, 0)
 
         candidates: list[RewriteCandidate] = []
         for code, (path_nodes, path_score, hops) in best_paths.items():
             spec = self._specs[code]
             lex_sim = min(1.0, path_score)
-            yield_gap = spec.min_yield_mpa - base_metal.yield_mpa
-            if yield_gap >= 0:
-                met_fit = max(0.5, 1.0 - min(0.4, yield_gap / 300.0))
+            if dissimilar_joint is not None:
+                met_fit = self._dissimilar_metallurgical_fit(spec, dissimilar_joint)
             else:
-                met_fit = max(0.1, 0.7 + yield_gap / 200.0)
+                met_fit = self._single_metal_metallurgical_fit(spec, base_metal)
             candidates.append(
                 RewriteCandidate(
                     code=code,
@@ -221,7 +249,9 @@ class FillerAliasGraphService:
                 )
             )
 
-        candidates.sort(key=lambda c: (-c.path_score, -c.metallurgical_fit, c.code))
+        candidates.sort(
+            key=lambda c: (-c.path_score, -c.metallurgical_fit, c.code)
+        )
         result = RewriteGraphResult(
             config_hash=self._active_config_hash,
             version_tag=self._version_tag,
@@ -234,6 +264,43 @@ class FillerAliasGraphService:
         )
         self._query_cache[cache_key] = result
         return result
+
+    @staticmethod
+    def _single_metal_metallurgical_fit(
+        spec: FillerMetalSpec,
+        base_metal: NormalizedBaseMetal,
+    ) -> float:
+        """Score filler fit against a single base-metal yield target."""
+        yield_gap = spec.min_yield_mpa - base_metal.yield_mpa
+        if yield_gap >= 0:
+            return max(0.5, 1.0 - min(0.4, yield_gap / 300.0))
+        return max(0.1, 0.7 + yield_gap / 200.0)
+
+    @staticmethod
+    def _dissimilar_metallurgical_fit(
+        spec: FillerMetalSpec,
+        joint: DissimilarJointNormalization,
+    ) -> float:
+        """Score filler fit against both sides of a dissimilar joint.
+
+        Equal-match strength targets the high-strength side but an excessive
+        over-match (beyond a safe cap) raises cold-crack risk on the low side,
+        so the score decays once the over-match exceeds the joint mismatch.
+        """
+        high_yield = joint.governing_yield_mpa
+        low_yield = min(joint.side_a.yield_mpa, joint.side_b.yield_mpa)
+        yield_gap = spec.min_yield_mpa - high_yield
+        if yield_gap >= 0:
+            overmatch = spec.min_yield_mpa - high_yield
+            safe_cap = max(60, joint.strength_mismatch_mpa)
+            penalty = min(0.35, max(0.0, overmatch - safe_cap) / 400.0)
+            return max(0.5, 1.0 - min(0.4, overmatch / 300.0) - penalty)
+        # Undermatching the high side is penalized by how far below it falls,
+        # and is never allowed to drop below the low side's own strength band.
+        under = high_yield - spec.min_yield_mpa
+        if spec.min_yield_mpa < low_yield:
+            return max(0.1, 0.6 - under / 400.0)
+        return max(0.1, 0.7 - under / 300.0)
 
     def rewrite_text_direct(
         self,

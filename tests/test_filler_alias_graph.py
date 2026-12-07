@@ -85,6 +85,36 @@ class TestFillerAliasGraph(unittest.TestCase):
         self.assertGreaterEqual(len(specs), 10)
         self.assertTrue(any(s.code == "E7018-1" for s in specs))
 
+    def test_dissimilar_joint_seeds_equal_match_with_high_side(self) -> None:
+        """Low-strength query seed does not prevent high-strength joint candidates appearing."""
+        joint = self.metal_norm.normalize_pair("Q355B", "Q460D", service_temp_c=-20)
+        metal = joint.governing_base_metal()
+        lex = self.lexer.tokenize("异种钢对接 507焊条")
+        res = self.graph.rewrite_query(
+            lex, metal, service_temp_c=-20, dissimilar_joint=joint
+        )
+        codes = [c.code for c in res.candidates]
+        self.assertIn("E8018-G", codes)
+        self.assertIn("E5515-G", codes)
+        e8018 = next(c for c in res.candidates if c.code == "E8018-G")
+        self.assertGreater(e8018.metallurgical_fit, 0.5)
+
+    def test_dissimilar_joint_blocks_acidic_under_low_hydrogen_rule(self) -> None:
+        """Cold dissimilar joint enables low-hydrogen rule, blocking acidic seeds."""
+        joint = self.metal_norm.normalize_pair("Q355B", "Q460D", service_temp_c=-40)
+        metal = joint.governing_base_metal()
+        lex = self.lexer.tokenize("异种钢对接 422焊条")
+        res = self.graph.rewrite_query(lex, metal, service_temp_c=-40, dissimilar_joint=joint)
+        self.assertNotIn("E4303", [c.code for c in res.candidates])
+        self.assertGreaterEqual(len(res.blocked_downgrades), 1)
+
+    def test_explicit_low_service_temp_enables_low_hydrogen_rule(self) -> None:
+        """Explicit sub-zero service temperature alone activates the low-H mask."""
+        metal = self.metal_norm.normalize("Q355B")
+        lex = self.lexer.tokenize("422焊条")
+        res = self.graph.rewrite_query(lex, metal, service_temp_c=-30)
+        self.assertNotIn("E4303", [c.code for c in res.candidates])
+
 
 if __name__ == "__main__":
     unittest.main()

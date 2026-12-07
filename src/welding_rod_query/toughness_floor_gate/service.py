@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from typing import Any, Sequence
 
-from welding_rod_query.base_metal_norm import NormalizedBaseMetal
+from welding_rod_query.base_metal_norm import (
+    DissimilarJointNormalization,
+    NormalizedBaseMetal,
+)
 from welding_rod_query.core import ConfigHashMismatchError, compute_config_hash, load_project_json
 from welding_rod_query.filler_alias_graph import FillerMetalSpec
 
@@ -97,6 +100,7 @@ class ToughnessFloorGateService:
         base_metal: NormalizedBaseMetal,
         service_temp_c: int,
         expected_config_hash: str | None = None,
+        dissimilar_joint: DissimilarJointNormalization | None = None,
     ) -> ToughnessGateResult:
         """Evaluate candidate filler specs against active KV2 and hydrogen thresholds."""
         if expected_config_hash is not None and expected_config_hash != self._profile.config_hash:
@@ -111,6 +115,7 @@ class ToughnessFloorGateService:
             profile=self._profile,
             base_metal=base_metal,
             service_temp_c=service_temp_c,
+            dissimilar_joint=dissimilar_joint,
         )
 
         return ToughnessGateResult(
@@ -122,4 +127,5 @@ class ToughnessFloorGateService:
             max_hydrogen_ml=max_h,
             passed=tuple(passed),
             blocked_tickets=tuple(blocked),
+            dissimilar_joint=dissimilar_joint.to_dict() if dissimilar_joint is not None else None,
         )

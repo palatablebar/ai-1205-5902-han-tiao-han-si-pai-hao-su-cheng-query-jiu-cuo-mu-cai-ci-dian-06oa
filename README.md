@@ -7,7 +7,7 @@
 ## 模块划分
 
 - `electrode_code_lexer` (M1)：AWS/GB 焊条焊丝牌号及车间俗称切词，支持全角字符、Emoji 与零宽字符下的 UTF-8 字节级 Offset 还原。
-- `base_metal_norm` (M2)：基于并查集（Union-Find）的 Q355B / Q460D / S355J2 等国内外母材别名等价类合并与代表元顺序无关归一。
+- `base_metal_norm` (M2)：基于并查集（Union-Find）的 Q355B / Q460D / S355J2 等国内外母材别名等价类合并与代表元顺序无关归一；支持异种钢对接两侧母材分别归一后合并为接头级约束。
 - `filler_alias_graph` (M3)：Tarjan SCC 消除焊材俗称互引环、受限束搜索阻断低氢向酸性焊条错代，并绑定灰度词典 `config_hash`。
 - `toughness_floor_gate` (M4)：`-40℃ KV2` 低温冲击功下限与扩散氢 `[H]` 上限门禁校验，输出结构化低冲击韧性阻断单，随灰度版本更新刷新阈值。
 - `arc_spec_calibrator` (M5)：最大平移稳定 LogSumExp / Softmax（`±500` logits 相对 `Decimal` 误差 `< 1e-6`）与 Helmholtz 自由能 OOD 拒识。
@@ -28,6 +28,10 @@ PYTHONPATH=src python3 -m welding_rod_query.cli degraded
 
 # 单条查询改写
 PYTHONPATH=src python3 -m welding_rod_query.cli normalize --query "Q345B用507焊条" --temp -20
+
+# 异种钢对接（两侧母材 + 预热/道间温度独立输入）
+PYTHONPATH=src python3 -m welding_rod_query.cli normalize --query "异种钢对接 507焊条" \
+  --metal Q355B --metal-b Q460D --temp -40 --preheat 150 --interpass 200
 
 # 启动 HTTP 服务（默认端口 8000，Compose 映射宿主机 18702）
 PYTHONPATH=src python3 -m welding_rod_query.server --host 0.0.0.0 --port 8000
